@@ -20,6 +20,12 @@ With `miniAudicle` and `chuck` in the same parent directory, run `sh setup-local
 
 The fork includes [multimedia chugin sources](src/chuck/tools/multimedia/README.md). Build these separately for the target platform and add their installation directory to the ChuGin search paths in miniAudicle preferences. For the Windows build in the sibling checkout, select `../chuck/build/multimedia-windows/install/chugins`. The script initializes the standard CCRMA collection in `src/chugins` for the plugins missing from the fork.
 
+### Qt editor code assistance
+
+Press **Ctrl+Space** for completions, **F12** for a local definition, **Ctrl+Shift+O** for document symbols and **F8** for the first compiler error. Type `SinOsc osc;` followed by `osc.` to explore inherited methods. Right-click for snippets and per-tab settings.
+
+See the [Qt code assistance guide](docs/qt-code-assistance.md) for native plugin and local source imports, examples, limitations, implementation notes and Linux tests. Configure only trusted plugins. Background indexing and diagnostics can load native code with your user permissions.
+
 ### macOS (Cocoa)
 By default, miniAudicle on macOS builds with **Cocoa** for windowing and graphical user interfaces.
 

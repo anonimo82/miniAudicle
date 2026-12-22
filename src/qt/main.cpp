@@ -35,6 +35,8 @@ U.S.A.
 using namespace std;
 
 #include "mAMainWindow.h"
+#include "mACompletion.h"
+#include <cstring>
 #include "mAPreferencesWindow.h"
 #include "mASocketManager.h"
 
@@ -45,6 +47,9 @@ using namespace std;
 //-----------------------------------------------------------------------------
 int main(int argc, char *argv[])
 {
+    if(argc == 2 && std::strcmp(argv[1], "--completion-index") == 0)
+        return writeCompletionIndex();
+
     // set style, e.g., Windows, windowsvista, Fusion, macos
     // (this can be changed by user in preferences)
     QApplication::setStyle( MA_WINDOWING_STYLE_DEFAULT );

@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307
 U.S.A.
 -----------------------------------------------------------------------------*/
 #include "madocumentview.h"
+#include "mACompletion.h"
 #include "ui_madocumentview.h"
 
 #include <QFileDialog>
@@ -74,6 +75,7 @@ mADocumentView::mADocumentView(QWidget *parent, std::string _title, QFile * file
 
     lexer = new mAsciLexerChucK();
     ui->textEdit->setLexer(lexer);
+    installCompletion(ui->textEdit, [this] { return filePath(); });
 
     ui->textEdit->setBraceMatching(QsciScintilla::SloppyBraceMatch);
     
