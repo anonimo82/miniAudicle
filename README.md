@@ -7,13 +7,19 @@
 ## Installing miniAudicle
 To download and install **miniAudicle** and command-line **chuck**, visit https://chuck.stanford.edu/release/
 
-miniAudicle submodules: [ChucK](https://github.com/ccrma/chuck) | [Chugins](https://github.com/ccrma/chugins)
+miniAudicle submodules: [ChucK](https://github.com/anonimo82/chuck) | [Chugins](https://github.com/ccrma/chugins)
 
 ## Building miniAudicle
 To build the latest miniAudicle from source, clone the `miniAudicle` repo from github:
 ```
-git clone --recurse-submodules https://github.com/ccrma/miniAudicle.git
+git clone --recurse-submodules https://github.com/anonimo82/miniAudicle.git
 ```
+### Using a sibling ChucK checkout
+
+With `miniAudicle` and `chuck` in the same parent directory, run `sh setup-local.sh` from the miniAudicle root (Git Bash on Windows). This also works after a plain clone. The script sets the local origin of `src/chuck` to `../chuck` and checks out its current commit. Run it again after committing changes in ChucK. Uncommitted edits and build products stay in the sibling directory. A regular `git submodule update` returns to the pinned commit, and `git submodule sync` restores the GitHub URL.
+
+The fork includes [multimedia chugin sources](src/chuck/tools/multimedia/README.md). Build these separately for the target platform and add their installation directory to the ChuGin search paths in miniAudicle preferences. For the Windows build in the sibling checkout, select `../chuck/build/multimedia-windows/install/chugins`. The script initializes the standard CCRMA collection in `src/chugins` for the plugins missing from the fork.
+
 ### macOS (Cocoa)
 By default, miniAudicle on macOS builds with **Cocoa** for windowing and graphical user interfaces.
 
