@@ -21,6 +21,7 @@ class CompletionContext
     QHash<QString, QString> variables;
     QHash<QString, int> locations;
     QJsonObject functions;
+    QHash<QString, QPair<QString,int>> external;
     QString owner;
 
     void declare(Scope &scope, QString name, QString type, int offset)
@@ -49,10 +50,11 @@ public:
     QMap<int, QString> outline;
     explicit CompletionContext(const QJsonObject &api) : types(api) {}
 
-    // Parse public classes from a directly imported .ck file or the entire
+    // Parse public classes from a local imported .ck file or the entire
     // current buffer. Only scopes containing the cursor contribute locals.
-    void parse(const QString &code, int cursor, bool imported = false)
+    void parse(const QString &code, int cursor, const QString &path = {})
     {
+        bool imported = !path.isEmpty();
         static const QRegularExpression classes(
             R"(\b(public\s+)?class\s+(\w+)(?:\s+extends\s+(\w+))?[^;{}]*\{)");
         auto headers = classes.globalMatch(code);
@@ -64,7 +66,8 @@ public:
             QString name = m.captured(2);
             types.insert(name, QJsonObject{{"parent", m.captured(3).isEmpty() ? QString("Object") : m.captured(3)}});
             bodies.insert(m.capturedEnd()-1, name);
-            if(!imported)
+            if(imported) external.insert(name, {path, m.capturedStart(2)});
+            else
             {
                 locations.insert(name, m.capturedStart(2));
                 outline.insert(m.capturedStart(2), "class " + name);
@@ -115,6 +118,8 @@ public:
                     tips.append(signature);
                     functions.insert(name, tips);
                 }
+                if(imported && scope.classBody)
+                    external.insert(scope.owner+"."+name, {path, m.capturedStart(3)});
                 if(!imported)
                 {
                     QString key = scope.owner.isEmpty() ? name : scope.owner+"."+name;
@@ -157,7 +162,8 @@ public:
                 if(scope.classBody)
                 {
                     addMember(scope.owner, name, type, !m.captured(5).isEmpty(), {});
-                    if(!imported) locations.insert(scope.owner+"."+name, m.capturedStart(7));
+                    if(imported) external.insert(scope.owner+"."+name, {path, m.capturedStart(7)});
+                    else locations.insert(scope.owner+"."+name, m.capturedStart(7));
                 }
                 declare(scope, name, type, m.capturedStart(7));
             }
@@ -235,12 +241,22 @@ public:
         return result;
     }
 
-    int definition(const QString &expr, const QString &name) const
+    QPair<QString,int> definition(const QString &expr, const QString &name) const
     {
+        if(expr.isEmpty() && locations.contains(name)) return {{}, locations.value(name)};
         bool shared;
-        if(expr.isEmpty() && !locations.contains(name) && !owner.isEmpty())
-            return locations.value(owner+"."+name, -1);
-        return locations.value(expr.isEmpty() ? name : resolve(expr, shared)+"."+name, -1);
+        QString type = expr.isEmpty() ? owner : resolve(expr, shared);
+        QSet<QString> seen;
+        while(!type.isEmpty() && !seen.contains(type))
+        {
+            seen.insert(type);
+            QString key = type+"."+name;
+            if(locations.contains(key)) return {{}, locations.value(key)};
+            if(external.contains(key)) return external.value(key);
+            type = types.value(type).toObject().value("parent").toString();
+        }
+        if(expr.isEmpty() && external.contains(name)) return external.value(name);
+        return {{}, -1};
     }
 
     QString description(const QString &expr, const QString &name) const

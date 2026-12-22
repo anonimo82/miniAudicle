@@ -22,7 +22,7 @@ The fork includes [multimedia chugin sources](src/chuck/tools/multimedia/README.
 
 ### Qt editor code assistance
 
-Press **Ctrl+Space** for completions, **F12** for a local definition, **Ctrl+Shift+O** for document symbols and **F8** for the first compiler error. Type `SinOsc osc;` followed by `osc.` to explore inherited methods. Right-click for snippets and per-tab settings.
+Press **Ctrl+Space** for completions, **F12** for a definition in the document or an imported ChucK source file, **Ctrl+Shift+O** for document symbols and **F8** for the first compiler error. Type `SinOsc osc;` followed by `osc.` to explore inherited methods. Right-click for snippets and per-tab settings.
 
 See the [Qt code assistance guide](docs/qt-code-assistance.md) for native plugin and local source imports, examples, limitations, implementation notes and Linux tests. Configure only trusted plugins. Background indexing and diagnostics can load native code with your user permissions.
 

@@ -23,6 +23,7 @@ U.S.A.
 -----------------------------------------------------------------------------*/
 #include "madocumentview.h"
 #include "mACompletion.h"
+#include "mAMainWindow.h"
 #include "ui_madocumentview.h"
 
 #include <QFileDialog>
@@ -75,7 +76,32 @@ mADocumentView::mADocumentView(QWidget *parent, std::string _title, QFile * file
 
     lexer = new mAsciLexerChucK();
     ui->textEdit->setLexer(lexer);
-    installCompletion(ui->textEdit, [this] { return filePath(); });
+    installCompletion(ui->textEdit, [this] { return filePath(); },
+        [this](const QString &path, int line, int column) {
+            auto main = qobject_cast<mAMainWindow *>(window());
+            if(!main || main->lockdown() || !tabWidget || !QFileInfo(path).isFile()) return;
+            // Keep unsaved edits when the destination already has an open tab.
+            mADocumentView *target = nullptr;
+            for(int i = 0; i < tabWidget->count(); ++i)
+            {
+                auto view = qobject_cast<mADocumentView *>(tabWidget->widget(i));
+                if(view && QFileInfo(view->filePath()).canonicalFilePath() == path)
+                {
+                    target = view;
+                    tabWidget->setCurrentIndex(i);
+                    break;
+                }
+            }
+            if(!target)
+            {
+                main->openFile(path);
+                target = qobject_cast<mADocumentView *>(tabWidget->currentWidget());
+                if(!target || QFileInfo(target->filePath()).canonicalFilePath() != path) return;
+            }
+            target->ui->textEdit->setCursorPosition(line, column);
+            target->ui->textEdit->ensureCursorVisible();
+            target->ui->textEdit->setFocus();
+        });
 
     ui->textEdit->setBraceMatching(QsciScintilla::SloppyBraceMatch);
     

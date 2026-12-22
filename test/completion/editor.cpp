@@ -20,7 +20,14 @@ int main(int argc, char **argv)
     settings.set(mAPreferencesEnableChuGins, !dir.isEmpty());
     settings.set(mAPreferencesChuGinPaths, QStringList{dir});
     QsciScintilla editor;
-    installCompletion(&editor, [&] { return home.filePath("main.ck"); });
+    QString destination;
+    int targetLine = -1, targetColumn = -1;
+    installCompletion(&editor, [&] { return home.filePath("main.ck"); },
+                      [&](QString path, int line, int column) {
+                          destination = path;
+                          targetLine = line;
+                          targetColumn = column;
+                      });
     editor.show();
     editor.setFocus();
     auto type = [&](QString source, const char *keys) {
@@ -69,6 +76,38 @@ int main(int argc, char **argv)
     type("@import \"Lead.ck\"\nLead s; s", ".pl"); check(true);
     type("@import \"Lead.ck\"\nHidden s; s", ".pl"); check(false);
     type("@import \"", "Le"); check(true);
+    auto save = [&](QString name, QByteArray code) {
+        QFile module(home.filePath(name));
+        if(!module.open(QIODevice::WriteOnly) || module.write(code) != code.size())
+            qFatal("Could not save module");
+    };
+    save("Voice.ck", "@import \"Lead.ck\"\npublic class Voice extends Lead {}");
+    type("@import \"Voice\"\nVoice v; v", ".pl"); check(true);
+    type("@import \"Voice.ck\"\nVoice v; v.play", "");
+    QTest::keyClick(&editor, Qt::Key_F12);
+    if(destination != QFileInfo(file).canonicalFilePath() || targetLine != 0 || targetColumn != 29)
+        qFatal("Wrong inherited definition: %s %d:%d", qPrintable(destination), targetLine, targetColumn);
+    auto expectMark = [&](int pos) {
+        if(!QTest::qWaitFor([&] { return editor.SendScintilla(editor.SCI_INDICATORALLONFOR, pos) != 0; }, 4000))
+            qFatal("Missing import diagnostic: %s", qPrintable(editor.text()));
+    };
+    QString bad = "@import \"Voice.ck\"\nVoice v; v.unknown();";
+    editor.setText(bad);
+    expectMark(bad.indexOf("unknown"));
+    editor.setText("@import \"Voice.ck\"\nVoice v; v.play();");
+    QTest::qWait(1500);
+    if(editor.SendScintilla(editor.SCI_INDICATORALLONFOR, 0)) qFatal("Valid import flagged");
+    save("Lead.ck", "public class Lead { fun void play() { missing(); } }");
+    expectMark(0);
+    QTest::keyClick(&editor, Qt::Key_F8);
+    if(!QToolTip::text().contains("Lead.ck")) qFatal("Lost dependency error location");
+    save("Lead.ck", "@import \"Voice.ck\"\npublic class Lead { fun void play() {} }");
+    type("@import \"Voice.ck\"\nVoice v; v", ".pl"); check(true);
+    expectMark(0);
+    QTest::keyClick(&editor, Qt::Key_F8);
+    if(!QToolTip::text().contains("Circular import")) qFatal("Cycle not reported");
+    editor.setText("// @import \"Voice.ck\"\nSinOsc x; x.missing();");
+    expectMark(editor.text().indexOf("missing"));
     type("SinOsc x;\nx.unknown();", "");
     QTest::qWait(1400);
     if(!editor.SendScintilla(editor.SCI_INDICATORALLONFOR, 12)) qFatal("No diagnostic");

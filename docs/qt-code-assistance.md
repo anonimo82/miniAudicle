@@ -27,7 +27,7 @@ Right-click the editor to see the available commands. Shortcuts apply while the 
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+Space | Request completion at the cursor. Automatic suggestions also appear after two identifier characters or a dot. |
-| F12 | Jump to a recognized declaration in the current document. |
+| F12 | Jump to a recognized declaration in this document or an imported local source file. |
 | Ctrl+Shift+O | List classes, functions and methods in source order. Choose one to jump to it. |
 | Shift+F12 | List matching words in the current document, excluding comments and strings. Identical names in different scopes are included. |
 | F8 | Move to the first reported compiler error and display its message. |
@@ -50,21 +50,53 @@ AudioIO.channels("example.wav") => int channels;
 Type the opening quote after `@import` for filenames. Both `"AudioIO"` and `"AudioIO.chug"` work for indexing. After a short pause, type `AudioIO.` to see its static methods. The example needs a real audio file only if you execute it.
 
 * ChucK loads its system plugins and individually configured native files when indexing is enabled. Quoted native imports are matched against configured user and package directories. The filename menu lists immediate directory entries.
-* For local source imports, save your document next to a file such as `Lead.ck` that defines `public class Lead`. After `@import "Lead.ck"`, type `Lead synth;` and then `synth.`. The editor reads direct imports from disk inside the document directory tree, up to 1 MiB per file. Save changes in the imported file before requesting completion. Unsaved documents use the working directory.
+* For local source imports, save your document next to a file such as `Lead.ck` that defines `public class Lead`. After `@import "Lead.ck"`, type `Lead synth;` and then `synth.`. The editor follows quoted local imports recursively, relative to each importing file. Unsaved documents use the working directory. Save imported files to refresh their symbols and diagnostics.
+
+### Navigate a dependency chain
+
+Save these three files in one directory. Start with `Lead.ck`.
+
+```chuck
+public class Lead
+{
+    fun void play() { 100::ms => now; }
+}
+```
+
+In `Voice.ck`, import the base class.
+
+```chuck
+@import "Lead.ck"
+public class Voice extends Lead {}
+```
+
+In `main.ck`, use the inherited method.
+
+```chuck
+@import "Voice.ck"
+Voice v;
+v.play();
+```
+
+Press F12 on `Voice` in the declaration to open `Voice.ck`, or on `play` to open its definition in `Lead.ck`. The editor reuses an existing tab and preserves unsaved edits. The target position comes from the saved file, so an unsaved change can shift the destination. Lockdown mode prevents opening another file through this command.
+
+Try replacing `play` with `missing` in the call. The compiler marks the error in `main.ck`. If a dependency itself has an error, the editor marks the corresponding import line in `main.ck`. Press F8 to see the dependency path and location. A circular dependency also marks the import line.
+
+The editor reads local files under the main document directory, checking canonical paths. To keep background work bounded, the resolver accepts up to 1 MiB per dependency, 4 MiB total, 256 import directives and a maximum active path depth of 32 files. Repeated dependencies are loaded once. Imports outside this tree, unsupported syntax and over-limit dependencies can leave the outline incomplete and suppress diagnostics.
 * A watched native plugin change schedules a refresh. After moving a library, updating system plugins or changing search paths, edit the document to refresh it. Restart the application if a cached system index still describes an older build.
 
 ## Limits
 
 The outline recognizes common brace scopes, parameters, simple declarations, inherited members, indexed arrays, simple call chains and some `auto` declarations such as `new SinOsc @=> auto voice;`. It can miss declarations in complex control flow, overload-specific return types, nested expressions and multidimensional arrays. The type of a chained call may come from the first overload. The editor does not model the live VM or infer all valid ChucK connections.
 
-Live diagnostics report one source location at a time. Checks skip buffers over 1 MiB and imports that cannot be handled by the isolated compiler, including local `.ck` imports. A missing underline does not guarantee a successful build. Code depending on other running shreds may produce a diagnostic in isolation. Use the VM and Console Monitor to verify execution.
+Live diagnostics report one source location at a time. Checks skip buffers over 1 MiB and imports that cannot be handled by the isolated compiler, such as unresolved native modules. A literal `@import` inside a string can also suppress the check. A missing underline does not guarantee a successful build. Code depending on other running shreds may produce a diagnostic in isolation. Use the VM and Console Monitor to verify execution.
 
 ## Implementation and tests
 
 * `src/qt/mACompletion.cpp` uses ChucK namespaces, function signatures and documentation to build an API index. The editor keeps up to 16 indexes in memory. A 300 ms debounce groups edits. Scans time out after 15 seconds and fall back to built-in types on worker failure.
 * `src/qt/mACompletionContext.h` builds an outline from masked source text, preserving offsets for navigation. It tolerates incomplete input. The compiler remains responsible for type checking.
-* `src/qt/main.cpp` dispatches the internal `--completion-index` worker before GUI startup. The worker receives a JSON request via standard input. For diagnostics the editor waits 850 ms, strips resolved native imports and requests compilation without execution. Checks time out after 10 seconds. New edits invalidate pending checks.
-* `test/completion/editor.cpp` exercises QScintilla offscreen with temporary preferences. The Linux target requires Qt 6 Test and the normal build dependencies.
+* `src/qt/main.cpp` dispatches the internal `--completion-index` worker before GUI startup. The worker receives a JSON request via standard input. For diagnostics the editor waits 850 ms, removes recognized directives while preserving source line numbers and sends the saved source snapshots in dependency order. The worker calls `importCode()` for the dependencies and `compileCode()` for the document without running the resulting code. It rejects any remaining import directive. Checks time out after 10 seconds. New edits invalidate pending checks.
+* `test/completion/editor.cpp` exercises QScintilla offscreen with temporary preferences, including inherited definition targets, dependency diagnostics, file changes and cycles. The Linux target requires Qt 6 Test and the normal build dependencies.
 
 Run from the repository root with Qt 6 qmake available.
 

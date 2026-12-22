@@ -22,6 +22,7 @@
 #include <QDir>
 #include <QProcess>
 #include <QMenu>
+#include <memory>
 #include <QTimer>
 #include <QCache>
 
@@ -95,7 +96,21 @@ int writeCompletionIndex()
         // Never allow the compiler to resolve native imports from a document.
         if(source.contains("@import")) return 2;
         QJsonObject diagnostic;
-        if(!chuck.compiler()->compileCode(source.toStdString()))
+        for(auto entry : request.value("sources").toArray())
+        {
+            auto module = entry.toObject();
+            auto code = module.value("code").toString();
+            if(code.contains("@import")) return 2;
+            if(code.trimmed().isEmpty()) continue;
+            if(!chuck.compiler()->importCode(code.toStdString(), ""))
+            {
+                diagnostic.insert("module", module.value("name"));
+                diagnostic.insert("line", module.value("line"));
+                diagnostic.insert("message", QString::fromUtf8(EM_lasterror()));
+                break;
+            }
+        }
+        if(diagnostic.isEmpty() && !chuck.compiler()->compileCode(source.toStdString()))
         {
             diagnostic.insert("message", QString::fromUtf8(EM_lasterror()));
             diagnostic.insert("line", int(EM_lineNum));
@@ -128,28 +143,132 @@ using Editor = QsciScintilla;
 
 // Consume comments and literals as whole tokens so that examples in strings
 // neither load libraries nor introduce apparent variable declarations.
-QString codeOnly(QString text, QStringList *imports = nullptr)
+const QRegularExpression &sourceTokens()
 {
     static const QRegularExpression tokens(R"ck(//[^\n]*|/\*[\s\S]*?(?:\*/|\z)|@import\s*"([^"\r\n]+)"|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)ck");
-    auto matches = tokens.globalMatch(text);
+    return tokens;
+}
+
+QString codeOnly(QString text)
+{
+    auto matches = sourceTokens().globalMatch(text);
     while(matches.hasNext())
     {
         auto m = matches.next();
-        if(imports && m.capturedStart(1) >= 0) imports->append(m.captured(1));
         text.replace(m.capturedStart(), m.capturedLength(), QString(m.capturedLength(), ' '));
     }
     return text;
 }
 
-QByteArray requestFor(const QString &source, QStringList *directories = nullptr)
+// Take one bounded snapshot of local modules for completion and diagnostics.
+// Dependencies precede their importers. Never pass an import directive through
+// to the worker, which could otherwise resolve an arbitrary native library.
+struct SourceGraph
+{
+    struct Module {
+        QString path;
+        QString code;
+        int line;
+    };
+    QList<Module> modules;
+    QStringList native;
+    QString main;
+    bool complete = true;
+    int cycleLine = 0;
+    QString cyclePath;
+
+    SourceGraph(const QString &source, const QDir &directory, const QString &path)
+        : root(directory.canonicalPath())
+    {
+        if(!path.isEmpty()) visiting.insert(QFileInfo(path).canonicalFilePath());
+        main = visit(source, directory, 0);
+    }
+
+private:
+    QString root;
+    QSet<QString> visiting, visited;
+    int remaining = 4*1024*1024;
+    int importsLeft = 256;
+
+    QString visit(QString source, const QDir &directory, int parentLine)
+    {
+        auto matches = sourceTokens().globalMatch(source);
+        while(matches.hasNext())
+        {
+            auto m = matches.next();
+            if(m.capturedStart(1) < 0)
+            {
+                // A commented-out import must not disable live diagnostics.
+                if(m.captured().startsWith('/') && m.captured().contains("@import"))
+                    source.replace(m.capturedStart(), m.capturedLength(),
+                                   m.captured().replace("@import", "       "));
+                continue;
+            }
+            if(--importsLeft < 0) { complete = false; break; }
+            int line = parentLine ? parentLine : 1 + QStringView(source).left(m.capturedStart()).count('\n');
+            int end = m.capturedEnd();
+            while(end < source.size() && (source[end] == ' ' || source[end] == '\t')) ++end;
+            if(end < source.size() && source[end] == ';') ++end;
+            for(int i = m.capturedStart(); i < end; ++i)
+                if(source[i] != '\n' && source[i] != '\r') source[i] = ' ';
+
+            auto name = m.captured(1);
+            QFileInfo info(directory, name.endsWith(".ck") ? name : name+".ck");
+            if(name.endsWith(".chug") || (!name.endsWith(".ck") && !info.exists()))
+            {
+                native.append(name);
+                continue;
+            }
+            auto path = info.canonicalFilePath();
+            if(!path.isEmpty() && visiting.contains(path))
+            {
+                if(!cycleLine)
+                {
+                    cycleLine = line;
+                    cyclePath = QDir(root).relativeFilePath(path);
+                }
+                complete = false;
+                continue;
+            }
+            if(root.isEmpty() || !path.startsWith(root+"/") || !path.endsWith(".ck") ||
+               !info.isFile() || visiting.size() >= 32)
+            {
+                complete = false;
+                continue;
+            }
+            if(visited.contains(path)) continue;
+            QFile file(path);
+            int limit = qMin(remaining, 1024*1024);
+            if(info.size() > limit || !file.open(QIODevice::ReadOnly))
+            {
+                complete = false;
+                continue;
+            }
+            auto bytes = file.read(limit+1);
+            if(bytes.size() > limit || file.error() != QFileDevice::NoError)
+            {
+                complete = false;
+                continue;
+            }
+            remaining -= bytes.size();
+            visiting.insert(path);
+            auto code = visit(QString::fromUtf8(bytes), QFileInfo(path).absoluteDir(), line);
+            visiting.remove(path);
+            visited.insert(path);
+            modules.append({path, code, line});
+        }
+        if(source.contains("@import")) complete = false;
+        return source;
+    }
+};
+
+QByteArray requestFor(const QStringList &imports, QStringList *directories = nullptr)
 {
     ZSettings settings;
     bool enabled = settings.get(mAPreferencesEnableChuGins).toBool();
     QStringList modules, resolved;
     if(enabled)
     {
-        QStringList imports;
-        codeOnly(source, &imports);
         QStringList paths = settings.get(mAPreferencesChuGinPaths).toStringList();
         std::list<std::string> packages;
         const char *env = getenv(g_envvar_path_packages);
@@ -220,18 +339,27 @@ class Completion : public QObject
         pendingPosition = -1;
     }
 
+    std::unique_ptr<SourceGraph> graph;
+
     void refresh()
     {
-        auto key = requestFor(editor->text());
+        graph.reset(new SourceGraph(editor->text(), directory(), filePath ? filePath() : QString()));
+        auto key = requestFor(graph->native);
+        QStringList watched;
+        for(const auto &module : graph->modules) watched.append(module.path);
+        for(auto path : QJsonDocument::fromJson(key).object().value("modules").toArray())
+            watched.append(path.toString());
+        auto previous = watcher.files();
+        for(const auto &path : previous)
+            if(!watched.contains(path)) watcher.removePath(path);
+        for(const auto &path : watched)
+            if(!previous.contains(path)) watcher.addPath(path);
         if(key == current)
         {
             if(!running) pendingPosition = -1;
             return;
         }
         current = key;
-        if(!watcher.files().isEmpty()) watcher.removePaths(watcher.files());
-        for(auto path : QJsonDocument::fromJson(key).object().value("modules").toArray())
-            watcher.addPath(path.toString());
         if(running)
         {
             running->kill();
@@ -275,6 +403,7 @@ class Completion : public QObject
     }
 
     std::function<QString()> filePath;
+    OpenDefinition openDefinition;
     QTimer checkTimer;
     QPointer<QProcess> checker;
     QFileSystemWatcher watcher;
@@ -290,21 +419,10 @@ class Completion : public QObject
     CompletionContext context(int cursor) const
     {
         CompletionContext result(index);
-        QStringList imports;
-        auto code = codeOnly(editor->text(), &imports);
-        auto root = directory().canonicalPath();
-        for(auto name : imports)
-        {
-            if(!name.endsWith(".ck")) name += ".ck";
-            QFileInfo info(directory(), name);
-            // Read only ordinary local source files, never execute imported code.
-            if(!info.isFile() || info.size() > 1024*1024 ||
-               !info.canonicalFilePath().startsWith(root + "/")) continue;
-            QFile file(info.canonicalFilePath());
-            if(file.open(QIODevice::ReadOnly))
-                result.parse(codeOnly(QString::fromUtf8(file.readAll())), 0, true);
-        }
-        result.parse(code, cursor);
+        if(graph)
+            for(const auto &module : graph->modules)
+                result.parse(codeOnly(module.code), 0, module.path);
+        result.parse(codeOnly(editor->text()), cursor);
         return result;
     }
 
@@ -334,9 +452,19 @@ class Completion : public QObject
         auto expr = receiver(prefix.section('\n', -1));
         if(jump)
         {
-            int offset = symbols.definition(expr, name);
-            if(offset < 0) return;
-            jumpTo(offset);
+            auto target = symbols.definition(expr, name);
+            if(target.second < 0) return;
+            if(target.first.isEmpty()) jumpTo(target.second);
+            else if(openDefinition && graph)
+            {
+                for(const auto &module : graph->modules)
+                    if(module.path == target.first)
+                    {
+                        auto prefix = module.code.left(target.second);
+                        openDefinition(module.path, prefix.count('\n'), prefix.section('\n',-1).size());
+                        return;
+                    }
+            }
         }
         else
         {
@@ -348,22 +476,24 @@ class Completion : public QObject
     void check()
     {
         if(!diagnostics || debounce.isActive()) return;
-        auto source = editor->text();
-        if(source.trimmed().isEmpty() || source.size() > 1024*1024) return;
+        if(!graph || graph->main.size() > 1024*1024) return;
+        if(graph->cycleLine)
+        {
+            markError(graph->cycleLine-1, 0, "Circular import involving " + graph->cyclePath);
+            return;
+        }
+        if(!graph->complete) return;
         auto request = QJsonDocument::fromJson(current).object();
         auto resolved = request.value("resolved").toArray();
-        // Keep source line numbers while removing imports already loaded by
-        // the worker. Skip unsupported imports rather than reporting false errors.
-        static const QRegularExpression directive(R"ck(@import[ \t]+"([^"\r\n]+)"[ \t]*;?)ck");
-        auto matches = directive.globalMatch(source);
-        while(matches.hasNext())
-        {
-            auto m = matches.next();
-            if(!resolved.contains(m.captured(1))) return;
-            source.replace(m.capturedStart(), m.capturedLength(), QString(m.capturedLength(), ' '));
-        }
-        if(source.contains("@import")) return;
-        request.insert("check", source);
+        for(const auto &name : graph->native)
+            if(!resolved.contains(name)) return;
+        QJsonArray sources;
+        for(const auto &module : graph->modules)
+            sources.append(QJsonObject{{"code",module.code}, {"line",module.line},
+                                       {"name",directory().relativeFilePath(module.path)}});
+        if(sources.isEmpty() && graph->main.trimmed().isEmpty()) return;
+        request.insert("sources", sources);
+        request.insert("check", graph->main);
         auto process = new QProcess(this);
         checker = process;
         process->setStandardErrorFile(QProcess::nullDevice());
@@ -378,22 +508,30 @@ class Completion : public QObject
             static const QRegularExpression location(R"(^<compiled.code>:(\d+):(\d+):\s*(.*))");
             auto m = location.match(message);
             if(!m.hasMatch()) return;
-            int line = m.captured(1).toInt()-1;
-            if(line < 0 || line >= editor->lines()) return;
-            int start = editor->positionFromLineIndex(line, 0);
-            int length = editor->SendScintilla(Editor::SCI_GETLINEENDPOSITION, line) - start;
-            if(!length) return;
-            int at = start + qBound(0, m.captured(2).toInt()-1, length-1);
-            int end = editor->SendScintilla(Editor::SCI_WORDENDPOSITION, at, 1L);
-            errorLine = line;
-            errorMessage = m.captured(3);
-            editor->SendScintilla(Editor::SCI_SETINDICATORCURRENT, indicator);
-            editor->SendScintilla(Editor::SCI_INDICATORFILLRANGE, at, long(qMax(1, end-at)));
+            bool imported = result.contains("module");
+            int line = (imported ? result.value("line").toInt() : m.captured(1).toInt())-1;
+            QString detail = imported ? result.value("module").toString()+":"+m.captured(1)+":"+m.captured(2)+": "+m.captured(3)
+                                      : m.captured(3);
+            markError(line, imported ? 0 : m.captured(2).toInt()-1, detail);
         });
         QTimer::singleShot(10000, process, &QProcess::kill);
         process->start(QCoreApplication::applicationFilePath(), {"--completion-index"});
         process->write(QJsonDocument(request).toJson(QJsonDocument::Compact));
         process->closeWriteChannel();
+    }
+
+    void markError(int line, int column, const QString &message)
+    {
+        if(line < 0 || line >= editor->lines()) return;
+        int start = editor->positionFromLineIndex(line, 0);
+        int length = editor->SendScintilla(Editor::SCI_GETLINEENDPOSITION, line) - start;
+        if(!length) return;
+        int at = start + qBound(0, column, length-1);
+        int end = editor->SendScintilla(Editor::SCI_WORDENDPOSITION, at, 1L);
+        errorLine = line;
+        errorMessage = message;
+        editor->SendScintilla(Editor::SCI_SETINDICATORCURRENT, indicator);
+        editor->SendScintilla(Editor::SCI_INDICATORFILLRANGE, at, long(qMax(1, end-at)));
     }
 
     void changed()
@@ -438,7 +576,7 @@ class Completion : public QObject
             callable.clear();
             QStringList names = directory().entryList({"*.ck"}, QDir::Files);
             QStringList paths;
-            requestFor(QString(), &paths);
+            requestFor({}, &paths);
             for(const auto &path : paths)
                 names.append(QDir(path).entryList({"*.chug"}, QDir::Files));
             names.removeIf([](const QString &name) {
@@ -618,7 +756,8 @@ class Completion : public QObject
     }
 
 public:
-    Completion(Editor *edit, std::function<QString()> path) : QObject(edit), editor(edit), filePath(path)
+    Completion(Editor *edit, std::function<QString()> path, OpenDefinition open)
+        : QObject(edit), editor(edit), filePath(path), openDefinition(open)
     {
         indicator = edit->indicatorDefine(Editor::SquiggleIndicator);
         edit->setIndicatorForegroundColor(QColor("#de4141"), indicator);
@@ -644,7 +783,7 @@ public:
 };
 }
 
-void installCompletion(QsciScintilla *editor, std::function<QString()> path)
+void installCompletion(QsciScintilla *editor, std::function<QString()> path, OpenDefinition open)
 {
-    new Completion(editor, path);
+    new Completion(editor, path, open);
 }
