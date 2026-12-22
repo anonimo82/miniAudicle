@@ -58,6 +58,16 @@ int main(int argc, char **argv)
     type("me", ".yi"); check(true);
     type("SinOsc bank[4]; bank[0]", ".fr"); check(true);
     type("fun SinOsc tone() { SinOsc s; return s; } tone()", ".fr"); check(true);
+    const QString overloads =
+        "fun Event pick(int n) { Event e; return e; } "
+        "fun SinOsc pick(float n) { SinOsc s; return s; } "
+        "fun Gain pick() { Gain g; return g; } ";
+    type(overloads + "pick(1.5)", ".fr"); check(true);
+    type(overloads + "pick(1)", ".sig"); check(true);
+    type(overloads + "pick()", ".ga"); check(true);
+    type(overloads + "float hz; pick(hz)", ".fr"); check(true);
+    type(overloads + "pick(unknown)", ".sig"); check(false);
+    type("class Factory { " + overloads + " } Factory f; f.pick(1.5)", ".fr"); check(true);
     type("fun float scale(float x, float y) { return x*y; } scale", "("); check(true, true);
     type("class Synth { SinOsc wave; fun void play() {} } Synth s; s", ".pl"); check(true);
     type("class Synth { SinOsc wave; } Synth s; s.wave", ".fr"); check(true);

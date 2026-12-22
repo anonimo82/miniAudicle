@@ -85,9 +85,20 @@ Try replacing `play` with `missing` in the call. The compiler marks the error in
 The editor reads local files under the main document directory, checking canonical paths. To keep background work bounded, the resolver accepts up to 1 MiB per dependency, 4 MiB total, 256 import directives and a maximum active path depth of 32 files. Repeated dependencies are loaded once. Imports outside this tree, unsupported syntax and over-limit dependencies can leave the outline incomplete and suppress diagnostics.
 * A watched native plugin change schedules a refresh. After moving a library, updating system plugins or changing search paths, edit the document to refresh it. Restart the application if a cached system index still describes an older build.
 
+## Completion after overloaded calls
+
+The editor uses the number of arguments and their known types to select the return type of an overloaded function or method. Try these declarations in a new tab.
+
+```chuck
+fun Event pick(int n) { Event e; return e; }
+fun SinOsc pick(float n) { SinOsc s; return s; }
+```
+
+Type `pick(1).` to see Event members such as `signal`, or `pick(1.5).` for oscillator members such as `freq`. Declared variables and simple integer, decimal and string literals participate in matching. An exact match takes precedence over conversion from int to float. When equally good candidates return different types, the editor withholds member suggestions until it can distinguish them.
+
 ## Limits
 
-The outline recognizes common brace scopes, parameters, simple declarations, inherited members, indexed arrays, simple call chains and some `auto` declarations such as `new SinOsc @=> auto voice;`. It can miss declarations in complex control flow, overload-specific return types, nested expressions and multidimensional arrays. The type of a chained call may come from the first overload. The editor does not model the live VM or infer all valid ChucK connections.
+The outline recognizes common brace scopes, parameters, simple declarations, inherited members, indexed arrays, simple call chains and some `auto` declarations such as `new SinOsc @=> auto voice;`. It can miss declarations in complex control flow, implicit conversions between related classes, nested expressions and multidimensional arrays. The editor does not model the live VM or infer all valid ChucK connections.
 
 Live diagnostics report one source location at a time. Checks skip buffers over 1 MiB and imports that cannot be handled by the isolated compiler, such as unresolved native modules. A literal `@import` inside a string can also suppress the check. A missing underline does not guarantee a successful build. Code depending on other running shreds may produce a diagnostic in isolation. Use the VM and Console Monitor to verify execution.
 

@@ -188,34 +188,82 @@ public:
         return result;
     }
 
-    QString resolve(QString expression, bool &shared) const
+    // Keep completion conservative when incomplete arguments could select
+    // different return types. The compiler still makes the final decision.
+    QString callType(const QJsonArray &tips, const QString &arguments) const
     {
-        static const QRegularExpression suffix(R"((\([^()]*\)|\[[^\]]*\]))");
+        if(tips.size() == 1) return tips.first().toString().section(' ', 0, 0);
+        static const QRegularExpression integer(R"(^[+-]?\d+$)");
+        static const QRegularExpression decimal(R"(^[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?$)");
+        static const QRegularExpression literal(R"ck("(?:\\.|[^"\\])*")ck");
+        QString args = arguments.trimmed();
+        args.replace(literal, "\"\"");
+        QStringList actual;
+        if(!args.isEmpty())
+            for(auto arg : args.split(','))
+            {
+                arg = arg.trimmed();
+                if(arg == "\"\"") actual.append("string");
+                else if(integer.match(arg).hasMatch()) actual.append("int");
+                else if(decimal.match(arg).hasMatch()) actual.append("float");
+                else actual.append(variables.value(arg));
+            }
+
+        int best = -1;
+        QSet<QString> results;
+        for(auto tip : tips)
+        {
+            QString signature = tip.toString();
+            QString params = signature.section('(',1).section(')',0,0).trimmed();
+            auto formal = params.split(',', Qt::SkipEmptyParts);
+            if(formal.size() != actual.size()) continue;
+            int score = 0;
+            for(int i = 0; i < actual.size(); ++i)
+            {
+                QString expected = formal[i].trimmed().section(' ',0,0);
+                if(formal[i].contains("[]") && !expected.endsWith("[]")) expected += "[]";
+                if(actual[i].isEmpty()) continue;
+                if(actual[i] == expected) ++score;
+                else if(actual[i] != "int" || expected != "float") { score = -1; break; }
+            }
+            if(score < 0 || score < best) continue;
+            if(score > best) results.clear();
+            best = score;
+            results.insert(signature.section(' ',0,0));
+        }
+        return results.size() == 1 ? *results.begin() : QString();
+    }
+
+    QString resolve(const QString &expression, bool &shared) const
+    {
+        // Match whole calls so decimal points and quoted dots stay in arguments.
+        static const QRegularExpression part(R"((\w+)(?:\(([^()]*)\)|(\[[^\]]*\]))?)");
+        auto parts = part.globalMatch(expression);
         QString type;
         shared = false;
-        // Strip argument and index contents before splitting dotted components.
-        expression.replace(suffix, "!");
-        auto parts = expression.split('.');
-        for(int i = 0; i < parts.size(); ++i)
+        bool first = true;
+        while(parts.hasNext())
         {
-            QString name = parts[i].trimmed();
-            bool access = name.endsWith('!');
-            name.remove('!');
-            if(i == 0)
+            auto match = parts.next();
+            QString name = match.captured(1);
+            bool call = match.capturedStart(2) >= 0;
+            bool indexed = match.capturedStart(3) >= 0;
+            if(first)
             {
-                shared = types.contains(name) && !variables.contains(name) && !access;
+                first = false;
+                shared = types.contains(name) && !variables.contains(name) && !call && !indexed;
                 type = variables.value(name, name);
-                if(functions.contains(name))
-                    type = functions.value(name).toArray().at(0).toString().section(' ', 0, 0);
+                if(call && functions.contains(name))
+                    type = callType(functions.value(name).toArray(), match.captured(2));
             }
             else
             {
                 auto tips = members(type, shared).value(name).toArray();
                 type = tips.isEmpty() ? members(type, shared, "fields").value(name).toString()
-                                      : tips.at(0).toString().section(' ', 0, 0);
+                                      : callType(tips, match.captured(2));
                 shared = false;
             }
-            if(access && type.endsWith("[]")) type.chop(2);
+            if(indexed && type.endsWith("[]")) type.chop(2);
         }
         return type;
     }
